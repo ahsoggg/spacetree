@@ -363,6 +363,7 @@ impl App {
         }
         self.expanded.retain(|&e| !tree.is_removed(e));
         self.rows_dirty = true;
+        self.search_job = None;
         self.search_done.clear();
     }
 }

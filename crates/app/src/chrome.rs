@@ -186,7 +186,7 @@ impl App {
     pub fn tabs(&mut self, ui: &mut Ui) {
         let Some(data) = self.data.clone() else { return };
         ui.add_space(4.0);
-        let cleanup = format!("Можно удалить · {}", human_size(data.cleanup_total));
+        let cleanup = format!("Очистка · {}", human_size(data.cleanup_total));
         let growth = match self.growth.tab_hint() {
             Some(h) => format!("Что выросло · {h}"),
             None => "Что выросло".to_owned(),
@@ -335,8 +335,17 @@ impl App {
             }
             ui.label(RichText::new("Что занимает место?").size(26.0).strong());
             ui.label(
-                RichText::new("Выберите диск или папку — SpaceTree покажет, куда ушло место и что можно удалить.")
-                    .weak(),
+                RichText::new("Выберите задачу, затем нажмите на диск или выберите папку для сканирования.").weak(),
+            );
+            ui.add_space(8.0);
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width().min(460.0), 28.0),
+                Layout::left_to_right(Align::Center).with_main_align(Align::Center),
+                |ui| {
+                    ui.selectable_value(&mut self.tab, Tab::Overview, "Что занимает место");
+                    ui.selectable_value(&mut self.tab, Tab::Growth, "Что выросло");
+                    ui.selectable_value(&mut self.tab, Tab::Cleanup, "Что можно освободить");
+                },
             );
         });
         ui.add_space(20.0);
@@ -363,7 +372,7 @@ impl App {
             let resp = ui
                 .interact(base, id, Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Сканировать");
+                .on_hover_text("Сканировать диск и открыть выбранную задачу");
             let h = ui.ctx().animate_bool_with_time(id, resp.hovered(), 0.15);
             let rect = base.translate(vec2(0.0, -3.0 * h));
             let v = ui.visuals();

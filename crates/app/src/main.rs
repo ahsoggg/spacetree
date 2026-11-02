@@ -12,6 +12,7 @@ mod live;
 mod programs;
 mod recover;
 mod release_sig;
+mod search;
 mod settings;
 mod streams;
 mod theme;
@@ -289,6 +290,7 @@ pub struct App {
 
     pub search: String,
     search_done: String,
+    pub search_job: Option<search::Job>,
     search_edited: Option<Instant>,
     pub search_hits: Vec<NodeId>,
     pub search_truncated: bool,
@@ -456,6 +458,7 @@ impl App {
             types_sort: (TypeSort::Size, true),
             search: String::new(),
             search_done: String::new(),
+            search_job: None,
             search_edited: None,
             search_hits: Vec::new(),
             search_truncated: false,
@@ -685,6 +688,7 @@ impl App {
         self.data = Some(Arc::new(loaded));
         self.generation += 1;
         self.scans += 1;
+        self.ai.tree_replaced();
         self.delete.tree_replaced();
         self.compress.tree_replaced();
         self.stop_live();
@@ -697,6 +701,7 @@ impl App {
         self.tm_anim = None;
         self.expanded = HashSet::from([ROOT]);
         self.rows_dirty = true;
+        self.search_job = None;
         self.search_done.clear();
         self.search_hits.clear();
         self.cleanup_open.clear();
@@ -812,6 +817,7 @@ impl App {
         self.tm_anim = None;
         self.rows_dirty = true;
         self.top_order_key = None;
+        self.search_job = None;
         self.search_done.clear(); // re-run the query on the changed tree
     }
 
@@ -902,9 +908,38 @@ impl App {
 
     fn update_search(&mut self, ctx: &egui::Context) {
         let q = self.search.trim().to_lowercase();
+        if self
+            .search_job
+            .as_ref()
+            .is_some_and(|job| !job.matches(&q, self.generation))
+        {
+            self.search_job = None;
+            self.search_done.clear();
+        }
+        if let Some(job) = &self.search_job {
+            match job.poll(&q, self.generation) {
+                Ok(Some((mut hits, truncated))) => {
+                    if let Some(data) = &self.data {
+                        sort_list(&data.out.tree, &mut hits, self.search_sort);
+                    }
+                    self.search_hits = hits;
+                    self.search_truncated = truncated;
+                    self.search_job = None;
+                }
+                Ok(None) | Err(TryRecvError::Disconnected) => {
+                    self.search_job = None;
+                    self.search_done.clear();
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+            }
+        }
         if q == self.search_done {
             return;
         }
+        self.search_hits.clear();
+        self.search_truncated = false;
         if let Some(t) = self.search_edited
             && t.elapsed() < SEARCH_DEBOUNCE
         {
@@ -912,23 +947,11 @@ impl App {
             return;
         }
         self.search_done = q.clone();
-        self.search_hits.clear();
-        self.search_truncated = false;
         let Some(data) = self.data.clone() else { return };
-        if q.is_empty() {
-            return;
+        if !q.is_empty() {
+            self.search_job = Some(search::Job::start(data, q, self.generation, ctx.clone()));
+            ctx.request_repaint();
         }
-        use rayon::prelude::*;
-        let tree = &data.out.tree;
-        let mut hits: Vec<NodeId> = (1..tree.len() as NodeId)
-            .into_par_iter()
-            .filter(|&i| !tree.is_removed(i) && contains_ci(tree.name(i), &q))
-            .collect();
-        hits.par_sort_unstable_by_key(|&i| std::cmp::Reverse(tree.node(i).size));
-        self.search_truncated = hits.len() > SEARCH_LIMIT;
-        hits.truncate(SEARCH_LIMIT);
-        sort_list(tree, &mut hits, self.search_sort);
-        self.search_hits = hits;
     }
 
     pub fn resort_search(&mut self) {
@@ -939,6 +962,7 @@ impl App {
 
     /// Shows `hits` as the search result for the (already evaluated) request `shown`.
     pub fn set_search_hits(&mut self, shown: &str, mut hits: Vec<NodeId>) {
+        self.search_job = None;
         self.search_done = shown.trim().to_lowercase();
         self.search_truncated = false;
         self.tab = Tab::Overview;
@@ -954,6 +978,7 @@ impl App {
 
     pub fn clear_search(&mut self) {
         self.search.clear();
+        self.search_job = None;
         self.search_done.clear();
         self.search_hits.clear();
     }

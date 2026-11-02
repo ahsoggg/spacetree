@@ -5,7 +5,9 @@
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 
 use rayon::prelude::*;
@@ -172,6 +174,7 @@ pub fn hardlink_allowed(path: &Path) -> bool {
 }
 
 /// Opens `path` for reading so that nobody can write to or delete it while the handle lives.
+#[cfg(windows)]
 fn open_locked(path: &Path) -> io::Result<File> {
     #[cfg(windows)]
     {
@@ -182,58 +185,100 @@ fn open_locked(path: &Path) -> io::Result<File> {
             .share_mode(FILE_SHARE_READ)
             .open(path)
     }
-    #[cfg(not(windows))]
-    {
-        File::open(path)
-    }
 }
 
-fn stamp(f: &File) -> io::Result<(u64, Option<std::time::SystemTime>)> {
-    let m = f.metadata()?;
-    Ok((m.len(), m.modified().ok()))
-}
-
-/// Replaces `dup` by a hard link to `keep`: both names stay, one copy of the data remains on disk.
-/// Refused for formats that programs rewrite in place (databases, logs, settings), for a file somebody has
-/// open for writing, and for content that changed since the search. Both files are held open without write
-/// sharing while they are compared; the link is created beside `dup` under a temporary name, `dup` is checked
-/// once more (unchanged size and time) and the link is renamed over it, so `dup` is never missing. Same NTFS
-/// volume only.
+/// Replaces a duplicate while keeping both files locked against writers and renames.
+/// The original is retained under a backup name until the new link exists. If rollback
+/// cannot restore its name, the error reports the backup path instead of deleting it.
 pub fn replace_with_hardlink(keep: &Path, dup: &Path) -> io::Result<()> {
+    replace_with_hardlink_checked(keep, dup, || {})
+}
+
+#[cfg(not(windows))]
+fn replace_with_hardlink_checked(_keep: &Path, _dup: &Path, _checked: impl FnOnce()) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "safe hardlink replacement requires Windows",
+    ))
+}
+
+#[cfg(windows)]
+fn rename_locked(file: &File, path: &Path) -> io::Result<()> {
+    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle};
+    let path = std::fs::canonicalize(path.parent().ok_or_else(|| io::Error::other("missing parent"))?)?
+        .join(path.file_name().ok_or_else(|| io::Error::other("missing filename"))?);
+    let name: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let bytes = std::mem::size_of::<FILE_RENAME_INFO>() + name.len() * 2;
+    let mut buffer = vec![0usize; bytes.div_ceil(std::mem::size_of::<usize>())];
+    // Aligned storage includes the variable-length UTF-16 name; zero flags forbid overwriting.
+    unsafe {
+        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        (*info).FileNameLength = (name.len() * 2) as u32;
+        std::ptr::copy_nonoverlapping(name.as_ptr(), (*info).FileName.as_mut_ptr(), name.len());
+        if SetFileInformationByHandle(file.as_raw_handle(), FileRenameInfo, info.cast(), bytes as u32) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn replace_with_hardlink_checked(keep: &Path, dup: &Path, checked: impl FnOnce()) -> io::Result<()> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_DISPOSITION_INFO, FILE_GENERIC_READ, FILE_SHARE_READ, FileDispositionInfo,
+        SetFileInformationByHandle,
+    };
     if !hardlink_allowed(keep) || !hardlink_allowed(dup) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "этот тип файла программы изменяют на месте — общая копия испортила бы чужие данные",
         ));
     }
-    let seen = {
-        let (mut fk, mut fd) = (open_locked(keep)?, open_locked(dup)?);
-        let before = stamp(&fd)?;
-        if !same_handles(&mut fk, &mut fd)? {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "содержимое файлов изменилось",
-            ));
-        }
-        before
-    };
-    let mut tmp = dup.as_os_str().to_owned();
-    tmp.push(".spacetree-link");
-    let tmp = PathBuf::from(tmp);
-    std::fs::hard_link(keep, &tmp)?;
-    // The handles are closed here (a rename over an open file fails); a writer that sneaked in changed the
-    // size or the modification time.
-    let unchanged = open_locked(dup).and_then(|f| stamp(&f)).is_ok_and(|now| now == seen);
-    if !unchanged {
-        let _ = std::fs::remove_file(&tmp);
+    let mut fk = open_locked(keep)?;
+    let mut fd = std::fs::OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ | DELETE)
+        .share_mode(FILE_SHARE_READ)
+        .open(dup)?;
+    if !same_handles(&mut fk, &mut fd)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "файл изменился во время замены",
+            "содержимое файлов изменилось",
         ));
     }
-    std::fs::rename(&tmp, dup).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    checked();
+    let mut backup = dup.as_os_str().to_owned();
+    backup.push(".spacetree-backup");
+    let backup = PathBuf::from(backup);
+    rename_locked(&fd, &backup)?;
+    if let Err(error) = std::fs::hard_link(keep, dup) {
+        return match rename_locked(&fd, dup) {
+            Ok(()) => Err(error),
+            Err(rollback) => Err(io::Error::other(format!(
+                "{error}; исходный файл сохранён в {} (восстановление имени: {rollback})",
+                backup.display()
+            ))),
+        };
+    }
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // Delete the exact original through its still-locked handle, never through a replaceable path.
+    if unsafe {
+        SetFileInformationByHandle(
+            fd.as_raw_handle(),
+            FileDispositionInfo,
+            (&info as *const FILE_DISPOSITION_INFO).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::other(format!(
+            "ссылка создана, исходный файл сохранён в {}: {}",
+            backup.display(),
+            io::Error::last_os_error()
+        )));
+    }
+    Ok(())
 }
 
 /// Keeps the groups of `keyed` (sorted by key) that have at least two members.
@@ -306,6 +351,41 @@ mod tests {
     use super::*;
     use crate::tree::{Builder, Kind, NO_PARENT};
 
+    #[cfg(windows)]
+    #[test]
+    fn both_files_remain_locked_until_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let keep = dir.path().join("keep.zip");
+        let dup = dir.path().join("dup.zip");
+        std::fs::write(&keep, b"same").unwrap();
+        std::fs::write(&dup, b"same").unwrap();
+        replace_with_hardlink_checked(&keep, &dup, || {
+            for path in [&keep, &dup] {
+                assert!(std::fs::OpenOptions::new().write(true).open(path).is_err());
+                assert!(std::fs::rename(path, dir.path().join("moved.zip")).is_err());
+            }
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&dup).unwrap(), b"same");
+        assert!(!dir.path().join("dup.zip.spacetree-backup").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn existing_backup_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let keep = dir.path().join("keep.zip");
+        let dup = dir.path().join("dup.zip");
+        let backup = dir.path().join("dup.zip.spacetree-backup");
+        std::fs::write(&keep, b"same").unwrap();
+        std::fs::write(&dup, b"same").unwrap();
+        std::fs::write(&backup, b"previous original").unwrap();
+        assert!(replace_with_hardlink(&keep, &dup).is_err());
+        assert_eq!(std::fs::read(&backup).unwrap(), b"previous original");
+        std::fs::write(&keep, b"changed").unwrap();
+        assert_eq!(std::fs::read(&dup).unwrap(), b"same");
+    }
+
     fn write(dir: &std::path::Path, name: &str, data: &[u8]) {
         std::fs::write(dir.join(name), data).unwrap();
     }
@@ -346,6 +426,7 @@ mod tests {
         assert_eq!(sets[0].wasted(), 2 * len as u64);
     }
 
+    #[cfg(windows)]
     #[test]
     fn hardlink_replaces_copy_only_when_content_matches() {
         let dir = tempfile::tempdir().unwrap();

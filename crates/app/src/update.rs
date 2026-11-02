@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
-const API: &str = "https://api.github.com/repos/ahsoggg-creator/spacetree/releases/latest";
+const API: &str = "https://api.github.com/repos/ahsoggg/spacetree/releases/latest";
 const EXE_ASSET: &str = "SpaceTree.exe";
 const SUM_ASSET: &str = "SpaceTree.exe.sha256";
 const SIG_ASSET: &str = "SpaceTree.exe.sig";

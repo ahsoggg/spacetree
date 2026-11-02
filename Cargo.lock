@@ -3308,7 +3308,7 @@ dependencies = [
 
 [[package]]
 name = "spacetree"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "clap",
  "serde_json",
@@ -3317,7 +3317,7 @@ dependencies = [
 
 [[package]]
 name = "spacetree-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ed25519-dalek",
  "eframe",
@@ -3335,7 +3335,7 @@ dependencies = [
 
 [[package]]
 name = "spacetree-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "blake3",
  "rayon",

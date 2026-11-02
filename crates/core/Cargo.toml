@@ -1,9 +1,9 @@
 [package]
 name = "spacetree-core"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/ahsoggg-creator/spacetree"
+repository = "https://github.com/ahsoggg/spacetree"
 
 [dependencies]
 blake3 = "1.8.7"

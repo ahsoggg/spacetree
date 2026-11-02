@@ -398,7 +398,12 @@ impl App {
         let Some(data) = self.data.clone() else { return };
         let tree = &data.out.tree;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Найдено: {}", self.search_hits.len())).strong());
+            if self.search_job.is_some() {
+                ui.spinner();
+                ui.label("Ищу… можно изменить запрос или сбросить поиск");
+            } else {
+                ui.label(RichText::new(format!("Найдено: {}", self.search_hits.len())).strong());
+            }
             if self.search_truncated {
                 ui.label(RichText::new("(показаны крупнейшие)").weak());
             }
@@ -1056,7 +1061,7 @@ impl App {
                 {
                     self.request_delete(ids.clone(), true);
                 }
-                if theme::primary_button(ui, "Удалить в корзину").clicked() {
+                if theme::primary_button(ui, "В корзину…").clicked() {
                     self.request_delete(ids, false);
                 }
                 if ui.button("Снять выделение").clicked() {
@@ -1065,6 +1070,11 @@ impl App {
             });
         });
         ui.add_space(2.0);
+        ui.label(
+            RichText::new("Корзина сохраняет файлы и обычно не освобождает место до её очистки.")
+                .weak()
+                .small(),
+        );
     }
 
     pub fn cleanup_view(&mut self, ui: &mut Ui) {
@@ -1093,12 +1103,13 @@ impl App {
                         .size(26.0)
                         .strong(),
                 );
-                ui.label(RichText::new("можно освободить").size(16.0).weak());
+                ui.label(RichText::new("размер кандидатов на очистку").size(16.0).weak());
             });
             ui.label(
                 RichText::new(
-                    "Это подсказки по именам и расположению файлов. Отметьте нужное галочками и удалите кнопкой внизу \
-                     (по умолчанию — в корзину). Закройте программы, чей кэш чистите.",
+                    "Это кандидаты, а не гарантированно ненужные файлы. Прочитайте пояснение категории, \
+                     проверьте файлы и отметьте нужное. Кэш может потребовать повторной загрузки, \
+                     сборки — пересборки. Закройте программы, чей кэш чистите.",
                 )
                 .weak(),
             );

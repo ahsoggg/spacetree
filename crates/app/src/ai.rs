@@ -258,6 +258,10 @@ pub struct AiState {
 }
 
 impl AiState {
+    pub fn tree_replaced(&mut self) {
+        *self = Self::default();
+    }
+
     pub fn busy(&self) -> bool {
         self.rx.is_some()
     }
@@ -440,6 +444,19 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replacing_tree_discards_pending_and_visible_answers() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut ai = super::AiState {
+            rx: Some(rx),
+            busy: Some("search".into()),
+            answer: Some(("old".into(), "answer".into())),
+        };
+        ai.tree_replaced();
+        assert!(!ai.busy());
+        assert!(ai.answer.is_none());
+        assert!(tx.send(super::Reply::Failed("old".into())).is_err());
+    }
     use super::*;
 
     #[test]

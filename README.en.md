@@ -61,7 +61,7 @@ per-type statistics, search, and hints about what is safe to delete — plus a h
 
 ## Install
 
-Download `SpaceTree-Setup.exe` from [Releases](https://github.com/ahsoggg-creator/spacetree/releases/latest)
+Download `SpaceTree-Setup.exe` from [Releases](https://github.com/ahsoggg/spacetree/releases/latest)
 and run it. No administrator rights needed — it installs to `%LOCALAPPDATA%\Programs\SpaceTree` and adds:
 
 - a Start menu shortcut (Windows search finds it by "spacetree");

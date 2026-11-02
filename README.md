@@ -59,7 +59,7 @@ treemap, статистика по типам файлов, поиск и под
 
 ## Установка
 
-Скачайте `SpaceTree-Setup.exe` со страницы [Releases](https://github.com/ahsoggg-creator/spacetree/releases/latest)
+Скачайте `SpaceTree-Setup.exe` со страницы [Releases](https://github.com/ahsoggg/spacetree/releases/latest)
 и запустите. Права администратора не нужны — программа ставится в `%LOCALAPPDATA%\Programs\SpaceTree`.
 
 Установщик добавляет:

@@ -13,6 +13,19 @@ use spacetree_core::{NodeId, ROOT, Tree};
 
 use crate::{App, ToastKind, theme, winint};
 
+fn deletion_status(metadata: std::io::Result<std::fs::Metadata>, result: Result<(), String>) -> Result<(), String> {
+    match metadata {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(match result {
+            Err(original) => format!("{original}; проверка удаления: {e}"),
+            Ok(()) => format!("не удалось проверить удаление: {e}"),
+        }),
+        Ok(_) => Err(result
+            .err()
+            .unwrap_or_else(|| "удалено не полностью (файлы заняты?)".into())),
+    }
+}
+
 /// Folders under the volume root whose contents belong to Windows or installed programs.
 const SYSTEM_DIRS: &[&str] = &["windows", "program files", "program files (x86)", "programdata"];
 
@@ -46,6 +59,33 @@ struct Outcome {
     /// Duplicates that now share the data of the kept copy.
     linked: Vec<NodeId>,
     failed: Vec<(String, String)>,
+    recycled: bool,
+    free_before: Option<u64>,
+    free_after: Option<u64>,
+}
+
+fn space_change(before: Option<u64>, after: Option<u64>) -> String {
+    match (before, after) {
+        (Some(before), Some(after)) => {
+            let sign = if after < before { "−" } else { "+" };
+            format!(
+                "изменение свободного места: {sign}{}",
+                human_size(after.abs_diff(before))
+            )
+        }
+        _ => "измерение свободного места недоступно".into(),
+    }
+}
+
+fn removal_summary(recycled: bool, count: usize, size: u64) -> String {
+    if recycled {
+        format!(
+            "Перемещено в корзину: {count} · размер {}. Место освободится после очистки корзины",
+            human_size(size)
+        )
+    } else {
+        format!("Удалено объектов: {count} · размер {}", human_size(size))
+    }
 }
 
 #[derive(Default)]
@@ -307,12 +347,16 @@ impl App {
         let total = jobs.iter().map(|j| j.2).sum::<u64>().max(1);
         let (d2, c2) = (done.clone(), current.clone());
         let (permanent, empty_bin, link, scan) = (p.permanent, p.empty_bin, p.link, p.scan);
+        let disk_path = data.root_path.clone();
         std::thread::spawn(move || {
             let mut out = Outcome {
                 scan,
                 removed: Vec::new(),
                 linked: Vec::new(),
                 failed: Vec::new(),
+                recycled: !permanent && !empty_bin && !link,
+                free_before: spacetree_core::disk_space(&disk_path).map(|(_, free)| free),
+                free_after: None,
             };
             if link {
                 for ((id, path, w), keep) in jobs.into_iter().zip(keep_paths) {
@@ -349,19 +393,15 @@ impl App {
                         winint::recycle(&path)
                     };
                     // What matters is whether it is gone: a folder may be deleted only partially.
-                    let gone = std::fs::symlink_metadata(p).is_err();
-                    if gone {
-                        out.removed.push(id);
-                    } else {
-                        let why = res
-                            .err()
-                            .unwrap_or_else(|| "удалено не полностью (файлы заняты?)".into());
-                        out.failed.push((path, why));
+                    match deletion_status(std::fs::symlink_metadata(p), res) {
+                        Ok(()) => out.removed.push(id),
+                        Err(why) => out.failed.push((path, why)),
                     }
                     // The estimate may differ from reality: land exactly on the job's share.
                     d2.store(before + w, Relaxed);
                 }
             }
+            out.free_after = spacetree_core::disk_space(&disk_path).map(|(_, free)| free);
             let _ = tx.send(out);
         });
         self.delete.running = Some(Running {
@@ -428,7 +468,7 @@ impl App {
             data.merge_dups();
             data.disk = spacetree_core::disk_space(&data.root_path);
             link_toast = Some(format!(
-                "Заменено жёсткими ссылками: {} · освобождено {}",
+                "Заменено жёсткими ссылками: {} · размер копий {}",
                 outcome.linked.len(),
                 human_size(saved)
             ));
@@ -437,20 +477,23 @@ impl App {
         for &id in &outcome.removed {
             data.out.tree.remove(id);
         }
-        let freed = before - data.out.tree.root_stats().0;
+        let removed_size = before - data.out.tree.root_stats().0;
         if !outcome.removed.is_empty() {
             data.reanalyze();
         }
         self.tree_changed();
         if let Some(t) = link_toast {
-            self.toast(t, ToastKind::Success);
+            self.toast(
+                format!("{t} · {}", space_change(outcome.free_before, outcome.free_after)),
+                ToastKind::Success,
+            );
         }
         if !outcome.removed.is_empty() {
             self.toast(
                 format!(
-                    "Удалено объектов: {} · освобождено {}",
-                    outcome.removed.len(),
-                    human_size(freed)
+                    "{} · {}",
+                    removal_summary(outcome.recycled, outcome.removed.len(), removed_size),
+                    space_change(outcome.free_before, outcome.free_after)
                 ),
                 ToastKind::Success,
             );
@@ -504,7 +547,12 @@ impl App {
                 format!("Удалить {} объектов?", p.ids.len())
             };
             ui.label(RichText::new(title).size(17.0).strong());
-            ui.label(format!("Будет освобождено около {}", human_size(p.size)));
+            ui.label(format!("Размер выбранных объектов: {}", human_size(p.size)));
+            if !p.permanent && !p.empty_bin && !p.link {
+                ui.label("Файлы останутся в корзине. Место освободится после её очистки.");
+            } else {
+                ui.label("Прирост свободного места может отличаться от размера файлов.");
+            }
             ui.add_space(4.0);
             if !p.empty_bin {
                 egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
@@ -598,12 +646,35 @@ fn recycle_safe(path: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn space_report_handles_missing_and_negative_measurements() {
+        assert!(space_change(None, Some(20)).contains("недоступно"));
+        assert!(space_change(Some(20), None).contains("недоступно"));
+        assert!(space_change(Some(20), Some(10)).contains("−"));
+        assert!(space_change(Some(10), Some(20)).contains("+"));
+        assert!(!space_change(Some(20), Some(20)).contains("освобождено"));
+        assert!(removal_summary(true, 2, 20).contains("Перемещено в корзину"));
+        assert!(!removal_summary(true, 2, 20).contains("освобождено"));
+        assert!(removal_summary(false, 1, 20).contains("Удалено объектов: 1"));
+    }
+
+    #[test]
+    fn metadata_errors_do_not_confirm_deletion() {
+        use std::io::{Error, ErrorKind};
+        assert!(deletion_status(Err(Error::from(ErrorKind::NotFound)), Ok(())).is_ok());
+        assert!(deletion_status(Err(Error::from(ErrorKind::PermissionDenied)), Ok(())).is_err());
+        assert!(deletion_status(Err(Error::from(ErrorKind::Other)), Ok(())).is_err());
+    }
+
     fn outcome(scan: u64) -> Outcome {
         Outcome {
             scan,
             removed: vec![7],
             linked: Vec::new(),
             failed: Vec::new(),
+            recycled: false,
+            free_before: None,
+            free_after: None,
         }
     }
 

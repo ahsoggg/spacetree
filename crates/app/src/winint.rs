@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 pub const APP: &str = "SpaceTree";
-pub const REPO_URL: &str = "https://github.com/ahsoggg-creator/spacetree";
+pub const REPO_URL: &str = "https://github.com/ahsoggg/spacetree";
 
 #[cfg(windows)]
 pub use imp::*;
