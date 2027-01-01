@@ -2,8 +2,20 @@
 
 [English](README.en.md) · [Русский](README.md)
 
+## Linux and Windows · 2.0 preview
+
+See the [Linux build and usage guide](docs/Linux.md#english) and [CI checks](https://github.com/ahsoggg/spacetree/actions/workflows/portable.yml).
+The workspace version stays at 0.6.0 pending release.
+
+Start with `SpaceTree --demo`. Use `spacetree-cli scan "$HOME/Downloads" --dry-run`
+for a complete candidate list without deletion. Candidate bytes can differ from
+reclaimable bytes. Linux trash is restricted to regular files owned by the current user
+under their home directory, excluding hidden paths. Pick nested mounts separately.
+
+## Original Windows feature set
+
 A fast disk-space analyzer for Windows, in the spirit of WizTree and WinDirStat: folder tree, treemap,
-per-type statistics, search, and hints about what is safe to delete — plus a history of your scans
+per-type statistics, search, and cleanup candidates for review — plus a history of your scans
 ("what grew since last week?") and duplicate detection by actual file content.
 
 > The interface is currently in Russian only. Everything described below works the same regardless.
