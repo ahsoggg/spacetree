@@ -55,7 +55,7 @@ pub(crate) fn node_menu(ui: &mut Ui, tree: &Tree, id: NodeId, act: &mut Option<A
         }
     };
     item(ui, "Показать в обзоре", Action::Show(id));
-    item(ui, "Показать в Проводнике", Action::Reveal(id));
+    item(ui, "Показать в файловом менеджере", Action::Reveal(id));
     item(ui, "Открыть", Action::Open(id));
     item(ui, "Копировать путь", Action::CopyPath(id));
     if crate::ai::enabled() && tree.is_dir(id) && id != ROOT {
@@ -73,6 +73,7 @@ pub(crate) fn node_menu(ui: &mut Ui, tree: &Tree, id: NodeId, act: &mut Option<A
     if id != ROOT {
         ui.separator();
         item(ui, "Удалить в корзину          Del", Action::Delete(id, false));
+        #[cfg(windows)]
         item(ui, "Удалить безвозвратно…  Shift+Del", Action::Delete(id, true));
     }
 }
@@ -1045,7 +1046,7 @@ impl App {
             ui.label(RichText::new(format!("Выбрано: {} · {}", self.marked.len(), human_size(size))).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let ids: Vec<NodeId> = self.marked.iter().copied().collect();
-                if ids.iter().all(|i| data.dup_keep.contains_key(i))
+                if cfg!(windows) && ids.iter().all(|i| data.dup_keep.contains_key(i))
                     && ui
                         .button("В жёсткие ссылки…")
                         .on_hover_text("Оставить имена на местах, но хранить одну копию данных (CreateHardLink)")
@@ -1053,7 +1054,7 @@ impl App {
                 {
                     self.request_hardlink(ids.clone());
                 }
-                if ui
+                if cfg!(windows) && ui
                     .add(egui::Button::new(
                         RichText::new("Удалить безвозвратно…").color(theme::REVIEW),
                     ))
@@ -1304,7 +1305,7 @@ impl App {
                                             egui::Button::new(RichText::new("В Проводнике").size(11.5))
                                                 .frame(hover > 0.5),
                                         )
-                                        .on_hover_text("Показать в Проводнике");
+                                        .on_hover_text("Показать в файловом менеджере");
                                     if b.clicked() {
                                         act = Some(Action::Reveal(id));
                                     } else if resp.double_clicked() {

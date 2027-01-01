@@ -143,9 +143,9 @@ pub fn cleanup_old() {
 
 fn dir_writable(dir: &Path) -> bool {
     let probe = dir.join(".spacetree-write-test");
-    let ok = std::fs::write(&probe, b"").is_ok();
-    let _ = std::fs::remove_file(&probe);
-    ok
+    let Ok(file) = std::fs::File::create_new(&probe) else { return false };
+    drop(file);
+    std::fs::remove_file(&probe).is_ok()
 }
 
 /// Text of a tiny release asset (checksum, signature), capped so a hostile server cannot make us buffer a lot.
@@ -181,7 +181,7 @@ fn download(rel: &Release, state: &Shared, repaint: &dyn Fn()) -> Result<(), Str
         .call()
         .map_err(|e| e.to_string())?;
     let mut reader = resp.body_mut().as_reader();
-    let mut file = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let mut file = std::fs::File::create_new(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     let mut done = 0u64;

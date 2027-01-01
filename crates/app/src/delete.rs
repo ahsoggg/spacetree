@@ -571,8 +571,9 @@ impl App {
             }
             ui.add_space(4.0);
             if !p.empty_bin {
+                let row_height = ui.text_style_height(&egui::TextStyle::Body);
                 egui::ScrollArea::both().max_height(180.0).show_rows(
-                    ui, ui.text_style_height(&egui::TextStyle::Body), p.ids.len(), |ui, rows| {
+                    ui, row_height, p.ids.len(), |ui, rows| {
                         for &id in &p.ids[rows] {
                             ui.add(egui::Label::new(format!("{:?}  ·  {}", tree.path(id), human_size(tree.node(id).size))).extend());
                         }

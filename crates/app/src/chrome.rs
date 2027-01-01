@@ -69,7 +69,7 @@ impl App {
                 if ui.button("Папка…").on_hover_text("Выбрать папку").clicked()
                     && let Some(p) = rfd::FileDialog::new().pick_folder()
                 {
-                    self.path_text = p.to_string_lossy().into_owned();
+                    if let Some(path) = p.to_str() { self.path_text = path.to_owned(); } else { self.path_text.clear(); }
                 }
                 egui::ComboBox::from_id_salt("backend")
                     .selected_text(match self.backend {
@@ -436,7 +436,7 @@ impl App {
             if ui.button("Выбрать папку…").clicked()
                 && let Some(p) = rfd::FileDialog::new().pick_folder()
             {
-                chosen = Some(p.to_string_lossy().into_owned());
+                chosen = p.into_os_string().into_string().ok();
             }
             if !self.settings.recent.is_empty() {
                 ui.add_space(14.0);
@@ -548,6 +548,8 @@ impl App {
             .default_width(460.0)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                #[cfg(windows)]
+                {
                 ui.heading("Обновления");
                 let mut auto = self.settings.auto_update;
                 if ui
@@ -600,6 +602,7 @@ impl App {
                 });
 
                 ui.add_space(8.0);
+                }
                 ui.heading("Интерфейс");
                 let mut age = self.settings.color_by_age;
                 if ui

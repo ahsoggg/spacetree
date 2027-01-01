@@ -144,7 +144,7 @@ fn main() -> ExitCode {
         let total: u64 = groups.iter().map(|g| g.size).sum();
         println!(
             "
-Можно освободить (оценка): {} · анализ {:.3} с",
+Размер кандидатов (освобождение не гарантировано): {} · анализ {:.3} с",
             human(total),
             t.elapsed().as_secs_f64()
         );
@@ -169,7 +169,7 @@ fn main() -> ExitCode {
         let sets = spacetree_core::dupes::find(tree, &candidates, &progress).unwrap_or_default();
         let wasted: u64 = sets.iter().map(|s| s.wasted()).sum();
         println!(
-            "\nДубликаты по содержимому: наборов {}, лишнего места {} · кандидатов {} · {:.3} с",
+            "\nДубликаты по содержимому: наборов {}, логический размер повторных копий {} · кандидатов {} · {:.3} с",
             sets.len(),
             human(wasted),
             candidates.len(),

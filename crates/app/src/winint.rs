@@ -476,7 +476,8 @@ mod imp_stub {
         let home = std::fs::canonicalize(home).map_err(|e| e.to_string())?;
         let rel = file.strip_prefix(&home).map_err(|_| "Вне домашней папки")?;
         let meta = file.symlink_metadata().map_err(|e| e.to_string())?;
-        if home.parent().is_none() || !meta.is_file() || meta.uid() == 0
+        let uid = std::fs::metadata("/proc/self").map_err(|e| e.to_string())?.uid();
+        if home.parent().is_none() || !meta.is_file() || uid == 0 || meta.uid() != uid
             || rel.components().any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."))
             || file.canonicalize().map_err(|e| e.to_string())? != file
         {

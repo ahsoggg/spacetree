@@ -129,6 +129,9 @@ pub struct Entry {
 
 /// Folder of the snapshots of one scanned location, e.g. `C:\` → `<base>/c__`.
 fn series_dir(base: &Path, root: &str) -> PathBuf {
+    if !cfg!(windows) {
+        return base.join(blake3::hash(root.as_bytes()).to_hex().to_string());
+    }
     let name: String = root
         .to_lowercase()
         .chars()
@@ -160,7 +163,7 @@ pub fn list(base: &Path, root: &str) -> Vec<Entry> {
             let taken = p.file_stem()?.to_str()?.parse().ok()?;
             (p.extension()? == "tsv").then_some(Entry { taken, path: p })
         })
-        .filter(|e| stored_root(&e.path).is_some_and(|r| r.to_lowercase() == want))
+        .filter(|e| stored_root(&e.path).is_some_and(|r| if cfg!(windows) { r.to_lowercase() == want } else { r == root }))
         .collect();
     v.sort_by_key(|e| e.taken);
     v
@@ -175,18 +178,23 @@ pub fn save(base: &Path, snap: &Snapshot) -> io::Result<Entry> {
     let dir = series_dir(base, &snap.root);
     std::fs::create_dir_all(&dir)?;
     let existing = list(base, &snap.root);
-    if let Some(last) = existing.last()
-        && snap.taken.saturating_sub(last.taken) < REPLACE_WITHIN_SECS
-    {
-        let _ = std::fs::remove_file(&last.path);
+    if snap.root.contains(['\n', '\r']) || snap.dirs.iter().any(|(path, _)| path.contains(['\n', '\r'])) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "newline in snapshot path"));
     }
     let path = dir.join(format!("{}.tsv", snap.taken));
     let tmp = dir.join(format!("{}.tmp", snap.taken));
-    let mut w = io::BufWriter::new(std::fs::File::create(&tmp)?);
+    let mut w = io::BufWriter::new(std::fs::File::create_new(&tmp)?);
     snap.write(&mut w)?;
     w.flush()?;
     drop(w);
     std::fs::rename(&tmp, &path)?;
+    if let Some(last) = existing.last()
+        && last.path != path
+        && snap.taken >= last.taken
+        && snap.taken - last.taken < REPLACE_WITHIN_SECS
+    {
+        let _ = std::fs::remove_file(&last.path);
+    }
     let all = list(base, &snap.root);
     for old in all.iter().take(all.len().saturating_sub(KEEP)) {
         let _ = std::fs::remove_file(&old.path);
@@ -366,6 +374,6 @@ mod tests {
         assert_eq!(lb.len(), 1);
         assert_eq!(load(&la[0]).unwrap().root, r"E:\a b");
         assert_eq!(load(&lb[0]).unwrap().root, r"E:\a_b");
-        assert_eq!(list(dir.path(), r"e:\A B").len(), 1, "same folder, other letter case");
+        assert_eq!(list(dir.path(), r"e:\A B").len(), usize::from(cfg!(windows)), "platform case rules");
     }
 }

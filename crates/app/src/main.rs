@@ -421,10 +421,11 @@ fn path_arg() -> Option<String> {
     if settings::is_demo() {
         return None; // `--screenshots <dir>`: the argument is an output folder, not something to scan
     }
-    std::env::args()
+    std::env::args_os()
         .skip(1)
+        .filter_map(|arg| arg.into_string().ok())
         .find(|a| !a.starts_with("--"))
-        .map(|a| a.trim_matches('"').trim().to_owned())
+        .map(|a| if cfg!(windows) { a.trim_matches('"').trim().to_owned() } else { a })
         .filter(|a| !a.is_empty())
 }
 
@@ -545,6 +546,7 @@ impl App {
             );
         }
         if in_app {
+            #[cfg(windows)]
             update::cleanup_old();
             if winint::running_installed() {
                 winint::refresh_installed_version();
@@ -558,6 +560,7 @@ impl App {
 
     /// Release builds check GitHub for a new version at most every few hours (`force`: now).
     pub fn maybe_check_updates(&mut self, ctx: &egui::Context, force: bool) {
+        if !cfg!(windows) { return; }
         let enabled = cfg!(not(debug_assertions)) || std::env::var_os("SPACETREE_UPDATE_DEBUG").is_some();
         if !enabled && !force {
             return;
@@ -629,7 +632,11 @@ impl App {
             self.load_demo();
             return;
         }
-        let mut text = self.path_text.trim().trim_matches('"').to_owned();
+        let mut text = if cfg!(windows) {
+            self.path_text.trim().trim_matches('"').to_owned()
+        } else {
+            self.path_text.clone()
+        };
         if cfg!(windows) && text.len() == 2 && text.ends_with(':') {
             text.push('\\'); // `C:` alone means "current directory on C:"
         }
@@ -1230,10 +1237,10 @@ pub fn relaunch_elevated(path: &str) -> Result<(), String> {
 
 fn main() -> eframe::Result {
     diag::install_panic_hook();
-    if std::env::args().any(|a| a == "--demo" || a == "--screenshots") {
+    if std::env::args_os().any(|a| a == "--demo" || a == "--screenshots") {
         settings::set_demo();
     }
-    let mode = if std::env::args().any(|a| a == "--uninstall") {
+    let mode = if std::env::args_os().any(|a| a == "--uninstall") {
         Mode::Uninstall(installer::Uninstall::default())
     } else if winint::is_setup_launch() {
         Mode::Install(installer::Install::default())
