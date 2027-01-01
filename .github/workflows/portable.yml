@@ -2,6 +2,7 @@ name: Portable builds
 on:
   push:
     branches: [modernize/linux-v2]
+    paths-ignore: ["**/*.md", "*.md"]
   pull_request:
   workflow_dispatch:
 permissions:

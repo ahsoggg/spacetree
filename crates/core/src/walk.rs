@@ -170,7 +170,7 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<WalkOutput, ScanError> {
     let sinks: Vec<Sink> = ctx.sinks.into_iter().map(|s| s.into_inner().unwrap()).collect();
     let mut names = String::with_capacity(root_name.len() + sinks.iter().map(|s| s.names.len()).sum::<usize>());
     names.push_str(&root_name);
-    // Blocks tile the ids 1..total; sorted by first id, the block holding an id is found by binary search.
+    // Blocks tile 1..total. Each Rayon job caches the block covering its current run.
     let mut blocks: Vec<Block> = Vec::with_capacity(sinks.iter().map(|s| s.blocks.len()).sum());
     for (si, sink) in sinks.iter().enumerate() {
         let name_base = names.len() as u32;
@@ -187,11 +187,15 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<WalkOutput, ScanError> {
     let nodes: Vec<Node> = (0..total as u32)
         .into_par_iter()
         .with_min_len(4096)
-        .map(|id| {
+        .map_init(|| (0usize, 0u32), |(index, end), id| {
             if id == 0 {
                 return root_node;
             }
-            let b = &blocks[blocks.partition_point(|b| b.first <= id) - 1];
+            if id >= *end || id < blocks[*index].first {
+                *index = blocks.partition_point(|b| b.first <= id) - 1;
+                *end = blocks.get(*index + 1).map_or(total as u32, |b| b.first);
+            }
+            let b = &blocks[*index];
             let mut n = sinks[b.sink as usize].nodes[(b.start + (id - b.first)) as usize];
             n.name_off += b.name_base;
             n
@@ -519,5 +523,49 @@ mod linux_tests {
         assert_eq!(result.errors, 1);
         assert_eq!(result.tree.root_stats().0, 2);
         assert_eq!(result.tree.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod assembly_tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_and_repeated_walks_preserve_directory_blocks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cancelled = Progress::default();
+        cancelled.cancel();
+        assert!(matches!(scan(tmp.path(), &cancelled), Err(ScanError::Cancelled)));
+        assert_eq!(scan(tmp.path(), &Progress::default()).unwrap().tree.len(), 1);
+        for i in 0..97 {
+            let dir = tmp.path().join(format!("dir-{i}"));
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join(format!("file-{i}")), [1u8; 7]).unwrap();
+        }
+        for _ in 0..2 {
+            let tree = scan(tmp.path(), &Progress::default()).unwrap().tree;
+            assert_eq!(tree.root_stats().0, 97 * 7);
+            assert_eq!(tree.len(), 195);
+            for &dir in tree.children(0) {
+                let child = tree.children(dir)[0];
+                assert_eq!(tree.name(child), tree.name(dir).replace("dir-", "file-"));
+            }
+        }
+    }
+
+    #[test]
+    fn million_synthetic_files() {
+        use crate::tree::Builder;
+        let mut b = Builder::default();
+        let root = b.add(NO_PARENT, "root", Kind::Dir, 0, 0);
+        for i in 0..1000 {
+            let dir = b.add(root, &i.to_string(), Kind::Dir, 0, 0);
+            for j in 0..1000 {
+                b.add(dir, &j.to_string(), Kind::File, 64, 4096);
+            }
+        }
+        let tree = b.finish();
+        assert_eq!(tree.root_stats(), (64_000_000, 4_096_000_000, 1_000_000));
+        assert_eq!(tree.children(root).len(), 1000);
     }
 }
