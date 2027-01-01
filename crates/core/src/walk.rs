@@ -1,4 +1,5 @@
-//! Parallel directory walker (rayon). Never follows symlinks, junctions or mount points.
+//! Parallel directory walker (rayon). Skips symlink entries and Windows junctions.
+//! Linux: nested mounts in the initial mountinfo snapshot are reported as links.
 //!
 //! Windows: directories are listed with `GetFileInformationByHandleEx(FileFullDirectoryInfo)`, which returns
 //! names, sizes, real allocation sizes and timestamps of up to 64 KiB of entries per syscall; paths are kept as
@@ -30,6 +31,10 @@ struct Sink {
 
 struct Ctx<'a> {
     progress: &'a Progress,
+    #[cfg(target_os = "linux")]
+    mounts: plat::Mounts,
+    #[cfg(target_os = "linux")]
+    seen_dirs: Mutex<std::collections::HashSet<(u64, u64)>>,
     next_id: AtomicU32,
     sinks: Vec<Mutex<Sink>>,
     errors: Mutex<Vec<String>>,
@@ -111,6 +116,14 @@ fn thread_count(root: &Path) -> usize {
 
 pub fn scan(root: &Path, progress: &Progress) -> Result<WalkOutput, ScanError> {
     let root = std::path::absolute(root)?;
+    // Compare paths in the same namespace as /proc/self/mountinfo, even for
+    // explicitly selected aliases and roots containing "..".
+    #[cfg(target_os = "linux")]
+    let root = root.canonicalize()?;
+    #[cfg(unix)]
+    if root.to_str().is_none() {
+        return Err(ScanError::Io("Путь сканирования не является UTF-8".into()));
+    }
     let meta = std::fs::metadata(&root).map_err(|e| ScanError::Io(format!("{}: {e}", root.display())))?;
     if !meta.is_dir() {
         return Err(ScanError::Io(format!("{}: не папка", root.display())));
@@ -125,6 +138,15 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<WalkOutput, ScanError> {
 
     let ctx = Ctx {
         progress,
+        #[cfg(target_os = "linux")]
+        mounts: plat::mount_points(&std::fs::read("/proc/self/mountinfo").map_err(|e| {
+            ScanError::Io(format!("/proc/self/mountinfo: {e}"))
+        })?),
+        #[cfg(target_os = "linux")]
+        seen_dirs: {
+            use std::os::unix::fs::MetadataExt;
+            Mutex::new(std::collections::HashSet::from([(meta.dev(), meta.ino())]))
+        },
         next_id: AtomicU32::new(1),
         sinks: (0..=threads).map(|_| Mutex::new(Sink::default())).collect(),
         errors: Mutex::new(Vec::new()),
@@ -333,8 +355,48 @@ mod plat {
         p.display().to_string()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) type Mounts = std::collections::HashMap<PathBuf, std::collections::HashSet<std::ffi::OsString>>;
+
+    // mountinfo field 5 is a byte path. The kernel escapes whitespace and
+    // backslashes with octal sequences, so decoding must be single-pass.
+    #[cfg(target_os = "linux")]
+    pub(super) fn mount_points(data: &[u8]) -> Mounts {
+        use std::os::unix::ffi::OsStringExt;
+
+        let paths = data.split(|&b| b == b'\n')
+            .filter_map(|line| line.split(|&b| b == b' ').nth(4))
+            .map(|mut field| {
+                let mut bytes = Vec::with_capacity(field.len());
+                while let Some((&first, rest)) = field.split_first() {
+                    if let [b'\\', a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', tail @ ..] = field {
+                        bytes.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+                        field = tail;
+                    } else {
+                        bytes.push(first);
+                        field = rest;
+                    }
+                }
+                PathBuf::from(std::ffi::OsString::from_vec(bytes))
+            });
+
+        // Index by parent to avoid allocating or stat'ing a path per entry.
+        let mut mounts = Mounts::new();
+        for path in paths {
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                mounts.entry(parent.to_owned()).or_default().insert(name.to_owned());
+            }
+        }
+        mounts
+    }
+
     pub fn list(ctx: &Ctx, path: &DirPath, out: &mut Listing) -> std::io::Result<()> {
+        #[cfg(target_os = "linux")]
+        let boundaries = ctx.mounts.get(path);
         for ent in fs::read_dir(path)? {
+            if ctx.progress.is_cancelled() {
+                break;
+            }
             let ent = match ent {
                 Ok(e) => e,
                 Err(e) => {
@@ -342,7 +404,20 @@ mod plat {
                     continue;
                 }
             };
-            let name = ent.file_name().to_string_lossy().into_owned();
+            // The tree stores UTF-8. Lossy conversion could redirect traversal
+            // (and subsequent operations) to a different sibling.
+            let Ok(name) = ent.file_name().into_string() else {
+                ctx.error(
+                    &format!("{:?}", ent.path()),
+                    &std::io::Error::new(std::io::ErrorKind::InvalidData, "Имя не в UTF-8, пропущено"),
+                );
+                continue;
+            };
+            #[cfg(target_os = "linux")]
+            if boundaries.is_some_and(|names| names.contains(std::ffi::OsStr::new(&name))) {
+                out.push(&name, Kind::Link, 0, 0, 0);
+                continue;
+            }
             let meta = match ent.metadata() {
                 Ok(m) => m,
                 Err(e) => {
@@ -355,7 +430,18 @@ mod plat {
             if ft.is_symlink() {
                 out.push(&name, Kind::Link, 0, 0, mtime);
             } else if ft.is_dir() {
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if !ctx.seen_dirs.lock().unwrap().insert((meta.dev(), meta.ino())) {
+                        out.push(&name, Kind::Link, 0, 0, mtime);
+                        continue;
+                    }
+                }
                 out.push(&name, Kind::Dir, 0, 0, mtime);
+            } else if !ft.is_file() {
+                // Avoid handing FIFOs, sockets or devices to duplicate hashing.
+                continue;
             } else if let Some((size, alloc)) = file_sizes(ctx, &meta) {
                 out.push(&name, Kind::File, size, alloc, mtime);
             }
@@ -377,11 +463,61 @@ mod plat {
         if meta.nlink() > 1 && !ctx.seen_links.lock().unwrap().insert((meta.dev(), meta.ino())) {
             return None;
         }
-        Some((meta.len(), meta.blocks() * 512))
+        Some((meta.len(), meta.blocks().saturating_mul(512)))
     }
 
     #[cfg(not(unix))]
     fn file_sizes(_: &Ctx, meta: &fs::Metadata) -> Option<(u64, u64)> {
         Some((meta.len(), meta.len()))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::{Progress, plat, scan};
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, symlink};
+    use std::os::unix::net::UnixListener;
+    use std::path::Path;
+
+    #[test]
+    fn mountinfo_handles_bind_roots_and_escaped_paths() {
+        let mounts = plat::mount_points(
+            b"42 33 8:0 /var/data /mnt/a\\040b\\134040 rw - ext4 /dev/sda rw\n\
+              43 33 8:0 / /mnt/tab\\011here rw - ext4 /dev/sda rw\n",
+        );
+        let names = &mounts[Path::new("/mnt")];
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(std::ffi::OsStr::new("a b\\040")));
+        assert!(names.contains(std::ffi::OsStr::new("tab\there")));
+    }
+
+    #[test]
+    fn sparse_hardlinks_are_counted_once_and_special_files_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("данные 🌳");
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(64 << 20).unwrap();
+        let meta = file.metadata().unwrap();
+        fs::hard_link(path, dir.path().join("alias")).unwrap();
+        symlink(dir.path(), dir.path().join("cycle")).unwrap();
+        let _socket = UnixListener::bind(dir.path().join("socket")).unwrap();
+
+        let result = scan(dir.path(), &Progress::default()).unwrap();
+        assert_eq!(result.errors, 0);
+        assert_eq!(result.tree.root_stats(), (meta.len(), meta.blocks() * 512, 1));
+        assert_eq!(result.tree.len(), 3); // root, one file, one symlink
+    }
+
+    #[test]
+    fn invalid_bytes_never_redirect_to_replacement_character_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(std::ffi::OsStr::from_bytes(b"\xff")), b"skip").unwrap();
+        fs::write(dir.path().join("\u{fffd}"), b"ok").unwrap();
+        let result = scan(dir.path(), &Progress::default()).unwrap();
+        assert_eq!(result.errors, 1);
+        assert_eq!(result.tree.root_stats().0, 2);
+        assert_eq!(result.tree.len(), 2);
     }
 }
