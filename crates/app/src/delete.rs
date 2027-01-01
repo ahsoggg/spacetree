@@ -81,7 +81,7 @@ fn space_change(before: Option<u64>, after: Option<u64>) -> String {
 fn removal_summary(recycled: bool, count: usize, size: u64) -> String {
     if recycled {
         format!(
-            "Перемещено в корзину: {count} · размер {}. Место освободится после очистки корзины",
+            "Перемещено в корзину: {count} · размер {}. Снимки и общие блоки могут сохранить данные после очистки корзины",
             human_size(size)
         )
     } else {
@@ -410,7 +410,10 @@ impl App {
                     };
                     // What matters is whether it is gone: a folder may be deleted only partially.
                     match deletion_status(std::fs::symlink_metadata(p), res) {
-                        Ok(()) => out.removed.push(id),
+                        Ok(()) => {
+                            crate::diag::info(format!("cleanup scan={scan} node={id} permanent={permanent} absent=true"));
+                            out.removed.push(id);
+                        }
                         Err(why) => out.failed.push((path, why)),
                     }
                     // The estimate may differ from reality: land exactly on the job's share.
@@ -440,7 +443,7 @@ impl App {
                         o.failed.len()
                     ));
                     for (path, why) in &o.failed {
-                        crate::diag::warn(format!("cannot delete {path}: {why}"));
+                        crate::diag::warn(format!("cleanup failed for {path:?}: {why:?}"));
                     }
                     self.delete.running = None;
                     self.delete.waiting = Some(o);

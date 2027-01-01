@@ -35,6 +35,9 @@ enum Cmd {
         /// Показать, что, вероятно, можно удалить
         #[arg(long)]
         cleanup: bool,
+        /// Показать полный список кандидатов без удаления и записи CSV
+        #[arg(long, conflicts_with = "csv")]
+        dry_run: bool,
         /// Найти дубликаты по содержимому (размер → хеш начала → полный хеш)
         #[arg(long)]
         dupes: bool,
@@ -83,6 +86,7 @@ fn main() -> ExitCode {
         top,
         csv,
         cleanup,
+        dry_run,
         dupes,
         timings,
     }) = cli.cmd
@@ -113,6 +117,8 @@ fn main() -> ExitCode {
     println!("Размер на диске:  {} ({alloc} Б)", human(alloc));
     println!("Время скана:      {:.3} с", out.elapsed.as_secs_f64());
     println!("Ошибок доступа:   {}", out.errors);
+    #[cfg(target_os = "linux")]
+    println!("Блоки могут быть общими для снимков и копий CoW. Вложенные тома сканируются отдельно.");
     if out.extra_links > 0 {
         println!("Жёстких ссылок (не учтено повторно): {}", out.extra_links);
     }
@@ -135,7 +141,7 @@ fn main() -> ExitCode {
         }
     }
 
-    if cleanup {
+    if cleanup || dry_run {
         let t = std::time::Instant::now();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -156,8 +162,8 @@ fn main() -> ExitCode {
                 g.category.title(),
                 g.items.len()
             );
-            for &id in g.items.iter().take(3) {
-                println!("{:>12}      {}", human(tree.node(id).size), tree.path(id));
+            for &id in g.items.iter().take(if dry_run { usize::MAX } else { 3 }) {
+                println!("{:>12}      {:?}", human(tree.node(id).size), tree.path(id));
             }
         }
     }

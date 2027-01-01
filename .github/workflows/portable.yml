@@ -26,6 +26,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev xvfb
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked
+      - if: runner.os == 'Linux'
+        run: |
+          sample=$(mktemp -d)
+          printf "keep" > "$sample/пример.txt"
+          target/debug/spacetree-cli scan "$sample" --dry-run
+          test "$(cat "$sample/пример.txt")" = keep
+          test "$(ls -A "$sample")" = пример.txt
       - run: cargo clippy --workspace --all-targets --locked
       - if: runner.os == 'Linux'
         run: timeout 120 xvfb-run -a target/debug/SpaceTree --screenshots "$RUNNER_TEMP/screens"
