@@ -1,0 +1,47 @@
+name: Portable builds
+on:
+  push:
+    branches: [modernize/linux-v2]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev xvfb
+      - run: cargo build --workspace --locked
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked
+      - if: runner.os == 'Linux'
+        run: timeout 120 xvfb-run -a target/debug/SpaceTree --screenshots "$RUNNER_TEMP/screens"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpaceTree-${{ runner.os }}
+          path: |
+            target/debug/SpaceTree
+            target/debug/SpaceTree.exe
+            target/debug/spacetree-cli
+            target/debug/spacetree-cli.exe
+            ${{ runner.temp }}/screens/*.png
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
