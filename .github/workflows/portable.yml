@@ -23,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev xvfb
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-0 libxkbcommon-dev mesa-vulkan-drivers libgl1-mesa-dri libwayland-dev libgl1-mesa-dev xvfb
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked
       - if: runner.os == 'Linux'
@@ -35,7 +35,9 @@ jobs:
           test "$(ls -A "$sample")" = пример.txt
       - run: cargo clippy --workspace --all-targets --locked
       - if: runner.os == 'Linux'
-        run: timeout 120 xvfb-run -a target/debug/SpaceTree --screenshots "$RUNNER_TEMP/screens"
+        run: |
+          timeout 120 xvfb-run -a -s "-screen 0 1600x1000x24" target/debug/SpaceTree --screenshots screens
+          test -s screens/02-overview.png
       - uses: actions/upload-artifact@v4
         with:
           name: SpaceTree-${{ runner.os }}
@@ -44,7 +46,7 @@ jobs:
             target/debug/SpaceTree.exe
             target/debug/spacetree-cli
             target/debug/spacetree-cli.exe
-            ${{ runner.temp }}/screens/*.png
+            screens/*.png
   audit:
     runs-on: ubuntu-latest
     steps:
