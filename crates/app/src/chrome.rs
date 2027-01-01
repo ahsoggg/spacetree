@@ -100,6 +100,7 @@ impl App {
                     self.show_settings = !self.show_settings;
                 }
                 self.update_chip(ui);
+                #[cfg(windows)]
                 if ui
                     .button("♻ Восстановление")
                     .on_hover_text("Найти и восстановить удалённые файлы (NTFS)")
@@ -186,7 +187,7 @@ impl App {
     pub fn tabs(&mut self, ui: &mut Ui) {
         let Some(data) = self.data.clone() else { return };
         ui.add_space(4.0);
-        let cleanup = format!("Очистка · {}", human_size(data.cleanup_total));
+        let cleanup = "Очистка";
         let growth = match self.growth.tab_hint() {
             Some(h) => format!("Что выросло · {h}"),
             None => "Что выросло".to_owned(),
@@ -197,7 +198,7 @@ impl App {
             (Tab::Types, "Типы файлов"),
             (Tab::Top, "Крупнейшие файлы"),
             (Tab::Growth, growth.as_str()),
-            (Tab::Cleanup, cleanup.as_str()),
+            (Tab::Cleanup, cleanup),
         ];
         if !data.out.record_nodes.is_empty() {
             tabs.push((Tab::Streams, streams.as_str())); // only an MFT scan can see alternate data streams
@@ -234,6 +235,11 @@ impl App {
             let line = Rect::from_min_size(pos2(x, r.bottom() - 1.0), vec2(w, 3.0));
             ui.painter().rect_filled(line, 2.0, theme::ACCENT);
         }
+        if self.tab == Tab::Overview && ui.available_width() >= 780.0 {
+            ui.add_space(6.0);
+            scan_summary(ui, &data);
+            ui.add_space(4.0);
+        }
     }
 
     pub fn status_bar(&mut self, ui: &mut Ui) {
@@ -242,11 +248,12 @@ impl App {
             if let Some(d) = &self.data {
                 let (size, alloc, files) = d.out.tree.root_stats();
                 ui.label(format!(
-                    "Файлов: {files} · папок: {} · размер: {} · на диске: {}",
+                    "Файлов: {files} · папок: {} · размер: {} · выделено: {}",
                     d.out.tree.dir_count().saturating_sub(1),
                     human_size(size),
                     human_size(alloc),
-                ));
+                ))
+                .on_hover_text("Выделенные блоки могут быть общими для нескольких файлов и снимков. При удалении освободится не обязательно весь объём.");
                 ui.separator();
                 let used = match d.out.selection.used {
                     Used::Mft => "MFT",
@@ -260,7 +267,7 @@ impl App {
                     ));
                 if d.out.errors > 0 {
                     ui.separator();
-                    ui.label(RichText::new(format!("⚠ нет доступа: {}", d.out.errors)).color(theme::LIKELY))
+                    ui.label(RichText::new(format!("⚠ ошибок: {}", d.out.errors)).color(theme::LIKELY))
                         .on_hover_text(
                             d.out
                                 .error_samples
@@ -325,10 +332,17 @@ impl App {
     }
 
     pub fn welcome(&mut self, ui: &mut Ui) {
+        let height = ui.available_height();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.welcome_contents(ui, height));
+    }
+
+    fn welcome_contents(&mut self, ui: &mut Ui, height: f32) {
         let appear = ui.ctx().animate_bool_with_time(Id::new("welcome_in"), true, 0.35);
         ui.multiply_opacity(appear);
         ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() * 0.10).max(16.0) + (1.0 - appear) * 20.0);
+            ui.add_space((height * 0.10).max(16.0) + (1.0 - appear) * 20.0);
             if let Some(icon) = &self.icon {
                 ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(56.0, 56.0)));
                 ui.add_space(6.0);
@@ -344,14 +358,14 @@ impl App {
                 |ui| {
                     ui.selectable_value(&mut self.tab, Tab::Overview, "Что занимает место");
                     ui.selectable_value(&mut self.tab, Tab::Growth, "Что выросло");
-                    ui.selectable_value(&mut self.tab, Tab::Cleanup, "Что можно освободить");
+                    ui.selectable_value(&mut self.tab, Tab::Cleanup, "Кандидаты на очистку");
                 },
             );
         });
         ui.add_space(20.0);
 
         // drive cards, centered, wrapping into rows
-        let (card_w, card_h, gap) = (240.0, 84.0, 12.0);
+        let (card_w, card_h, gap) = (264.0, 96.0, 12.0);
         let avail = ui.available_width();
         let cols = (((avail + gap) / (card_w + gap)).floor() as usize).clamp(1, self.drives.len().max(1));
         let rows = self.drives.len().div_ceil(cols);
@@ -372,7 +386,7 @@ impl App {
             let resp = ui
                 .interact(base, id, Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Сканировать диск и открыть выбранную задачу");
+                .on_hover_text(format!("Сканировать\n{}", d.path));
             let h = ui.ctx().animate_bool_with_time(id, resp.hovered(), 0.15);
             let rect = base.translate(vec2(0.0, -3.0 * h));
             let v = ui.visuals();
@@ -392,7 +406,7 @@ impl App {
             }
             p.rect(rect, 10.0, fill, stroke, StrokeKind::Inside);
             let inner = rect.shrink(14.0);
-            p.text(
+            p.with_clip_rect(inner).text(
                 inner.left_top(),
                 Align2::LEFT_TOP,
                 &d.path,
@@ -400,14 +414,14 @@ impl App {
                 text,
             );
             if let Some((total, free)) = d.space {
-                let frac = (total - free) as f32 / total.max(1) as f32;
-                let bar = Rect::from_min_size(inner.left_top() + vec2(0.0, 28.0), vec2(inner.width(), 8.0));
+                let frac = total.saturating_sub(free) as f32 / total.max(1) as f32;
+                let bar = Rect::from_min_size(inner.left_top() + vec2(0.0, 32.0), vec2(inner.width(), 8.0));
                 let shown = frac * ui.ctx().animate_bool_with_time(Id::new(("drive_bar", i)), true, 0.6);
                 theme::bar(ui, bar, shown, if frac > 0.9 { theme::REVIEW } else { theme::ACCENT });
                 ui.painter().text(
                     inner.left_bottom(),
                     Align2::LEFT_BOTTOM,
-                    format!("свободно {} из {}", human_size(free), human_size(total)),
+                    format!("Свободно {} из {}", human_size(free), human_size(total)),
                     FontId::proportional(12.5),
                     weak,
                 );
@@ -595,14 +609,7 @@ impl App {
                     self.settings.color_by_age = age;
                     self.settings.save();
                 }
-                let mut confirm = self.settings.confirm_delete;
-                if ui
-                    .checkbox(&mut confirm, "Спрашивать подтверждение перед удалением в корзину")
-                    .changed()
-                {
-                    self.settings.confirm_delete = confirm;
-                    self.settings.save();
-                }
+                ui.label("Перед удалением всегда требуется подтверждение.");
 
                 let mut snaps = self.settings.save_snapshots;
                 if ui
@@ -855,4 +862,75 @@ impl App {
             p.phase.load(Relaxed) == spacetree_core::progress::PHASE_BUILDING,
         ))
     }
+}
+
+/// Read only the ranked scan results. Never walk a directory during painting.
+fn scan_summary(ui: &mut Ui, data: &crate::Loaded) {
+    let tree = &data.out.tree;
+    let (size, allocated, _) = tree.root_stats();
+    let width = (ui.available_width() - 4.0 * ui.spacing().item_spacing.x) / 5.0;
+    ui.horizontal(|ui| {
+        let mut metric = |label: &str, value: String, hint: String, accent: Color32| {
+            let (rect, response) = ui.allocate_exact_size(vec2(width, 60.0), Sense::hover());
+            let p = ui.painter_at(rect);
+            let v = ui.visuals();
+            p.rect_filled(rect, 8.0, v.window_fill);
+            let inner = rect.shrink2(vec2(12.0, 8.0));
+            p.rect_filled(Rect::from_min_size(inner.min, vec2(3.0, inner.height())), 2.0, accent);
+            p.text(
+                inner.min + vec2(10.0, 0.0),
+                Align2::LEFT_TOP,
+                label,
+                FontId::proportional(12.5),
+                v.text_color(),
+            );
+            p.text(
+                inner.left_bottom() + vec2(10.0, 0.0),
+                Align2::LEFT_BOTTOM,
+                &value,
+                FontId::proportional(18.0),
+                v.strong_text_color(),
+            );
+            response.on_hover_text(format!("{label} · {value}\n{hint}"));
+        };
+        if let Some((total, free)) = data.disk.filter(|&(total, free)| total > 0 && free <= total) {
+            let used = total - free;
+            metric(
+                "Занято на томе",
+                human_size(used),
+                format!("Ёмкость {} · свободно {}", human_size(total), human_size(free)),
+                if free < total / 10 { theme::REVIEW } else { theme::ACCENT },
+            );
+        } else {
+            metric("Файлы", tree.root_stats().2.to_string(), "В пределах сканирования".into(), theme::ACCENT);
+        }
+        metric(
+            "Размер данных",
+            human_size(size),
+            format!("Выделено {}. Общие блоки и снимки могут влиять на учёт.", human_size(allocated)),
+            Color32::from_rgb(37, 165, 151),
+        );
+        let top = data.top.first().copied();
+        metric(
+            "Крупнейший файл",
+            top.map_or_else(|| "—".into(), |id| human_size(tree.node(id).size)),
+            top.map_or_else(|| "Нет файлов".into(), |id| tree.name(id).to_string()),
+            Color32::from_rgb(147, 118, 222),
+        );
+        let kind = data.types.first();
+        metric(
+            "Ведущий тип",
+            kind.map_or_else(|| "—".into(), |t| human_size(t.size)),
+            kind.map_or_else(|| "Нет файлов".into(), |t| {
+                if t.ext.is_empty() { "Без расширения".into() } else { format!(".{}", t.ext) }
+            }),
+            kind.map_or(theme::DIR_TILE, |t| theme::ext_color(&t.ext)),
+        );
+        metric(
+            "На проверку",
+            human_size(data.cleanup_total),
+            "Размер кандидатов на очистку. Корзина, общие блоки и снимки могут сохранить все данные на диске.".into(),
+            theme::LIKELY,
+        );
+    });
 }

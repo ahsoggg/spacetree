@@ -2,14 +2,21 @@
 
 mod ai;
 mod chrome;
+#[cfg(windows)]
 mod compress;
+#[cfg(not(windows))]
+mod portable;
+#[cfg(not(windows))]
+use portable::{compress, live};
 mod delete;
 mod demo;
 mod diag;
 mod growth;
 mod installer;
+#[cfg(windows)]
 mod live;
 mod programs;
+#[cfg(windows)]
 mod recover;
 mod release_sig;
 mod search;
@@ -308,12 +315,47 @@ pub struct App {
     live_autostart: bool,
     pub streams: streams::StreamsState,
     pub growth: growth::Growth,
+    #[cfg(windows)]
     pub recover: recover::Recover,
     pub ai: ai::AiState,
     dup_job: Option<DupJob>,
     /// Search result waiting for the tree to be free (a deletion may hold it).
     dup_pending: Option<Vec<DupSet>>,
     pub demo: Option<demo::Demo>,
+}
+
+#[cfg(target_os = "linux")]
+fn local_mounts(info: &str) -> Vec<String> {
+    let mut paths = std::collections::BTreeSet::from(["/".to_owned()]);
+    for line in info.lines() {
+        let Some((fields, source)) = line.split_once(" - ") else { continue };
+        let Some(path) = fields.split_ascii_whitespace().nth(4) else { continue };
+        let mut source = source.split_ascii_whitespace();
+        let (Some(fs), Some(device)) = (source.next(), source.next()) else { continue };
+        // Avoid probing network and pseudo filesystems on the UI thread.
+        if !device.starts_with("/dev/") || !matches!(
+            fs, "ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "f2fs" | "vfat"
+                | "exfat" | "ntfs" | "ntfs3" | "fuseblk" | "bcachefs"
+        ) {
+            continue;
+        }
+        let path = path.replace("\\040", " ").replace("\\134", "\\");
+        if path.starts_with('/') && path.trim() == path && !path.contains("\\011") && !path.contains("\\012") {
+            paths.insert(path);
+        }
+    }
+    paths.into_iter().collect()
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn picker_lists_distinct_local_mounts() {
+    let sample = r"1 0 8:1 / / rw - ext4 /dev/sda1 rw
+2 1 0:2 /@home /home rw - btrfs /dev/sdb1 rw
+3 1 0:3 / /media/My\040Drive rw - ntfs3 /dev/sdc1 rw
+4 1 0:4 / /proc rw - proc proc rw
+5 1 0:5 / /mnt rw - nfs host:/share rw";
+    assert_eq!(local_mounts(sample), ["/", "/home", "/media/My Drive"]);
 }
 
 pub fn list_drives() -> Vec<DriveInfo> {
@@ -323,6 +365,13 @@ pub fn list_drives() -> Vec<DriveInfo> {
             .filter(|p| std::path::Path::new(p).exists())
             .collect()
     } else {
+        #[cfg(target_os = "linux")]
+        {
+            let info = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+            let valid = info.split(|b| *b == b'\n').filter_map(|line| std::str::from_utf8(line).ok());
+            local_mounts(&valid.collect::<Vec<_>>().join("\n"))
+        }
+        #[cfg(not(target_os = "linux"))]
         vec!["/".into()]
     };
     paths
@@ -473,6 +522,7 @@ impl App {
             live_autostart: false,
             streams: streams::StreamsState::default(),
             growth: growth::Growth::default(),
+            #[cfg(windows)]
             recover: recover::Recover::default(),
             ai: ai::AiState::default(),
             dup_job: None,
@@ -1093,6 +1143,7 @@ impl App {
         self.delete_dialogs(&ctx);
         self.compress_dialogs(&ctx);
         self.stream_dialogs(&ctx);
+        #[cfg(windows)]
         self.recover_window(&ctx);
         self.settings_window(&ctx);
         self.ai_window(&ctx);
