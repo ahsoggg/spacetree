@@ -865,7 +865,8 @@ mod tests {
         // 24: not in use
         recs.push(record(0x00, 0, &[file_name_attr(root_ref, "deleted.txt", 1)]));
 
-        let built = build_tree(parse_all(recs), "X:\\").unwrap();
+        let root_path = format!("X:{}", std::path::MAIN_SEPARATOR);
+        let built = build_tree(parse_all(recs), &root_path).unwrap();
         let t = &built.tree;
         let (size, alloc, files) = t.root_stats();
         assert_eq!(files, 5, "long name, a.bin, split.dat, sparse.img, lost.txt");
@@ -881,10 +882,10 @@ mod tests {
         );
         let paths: Vec<String> = (0..t.len() as u32).map(|i| t.path(i)).collect();
         let sep = std::path::MAIN_SEPARATOR;
-        assert!(paths.contains(&format!("X:\\docs{sep}long name ü.txt")));
-        assert!(paths.contains(&format!("X:\\docs{sep}a.bin")));
-        assert!(paths.contains(&"X:\\split.dat".to_string()));
-        assert!(paths.contains(&format!("X:\\[без родителя]{sep}lost.txt")));
+        assert!(paths.contains(&format!("{root_path}docs{sep}long name ü.txt")));
+        assert!(paths.contains(&format!("{root_path}docs{sep}a.bin")));
+        assert!(paths.contains(&format!("{root_path}split.dat")));
+        assert!(paths.contains(&format!("{root_path}[без родителя]{sep}lost.txt")));
         assert!(
             !paths
                 .iter()

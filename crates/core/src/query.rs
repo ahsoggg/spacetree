@@ -58,8 +58,15 @@ impl Filter {
     pub fn from_json(v: &Value) -> Filter {
         let mb = |key: &str| number(v, key).map(|n| (n * 1_048_576.0) as u64);
         let days = |key: &str| number(v, key).map(|n| n.min(f64::from(u32::MAX / DAY)) as u32);
-        // directory separators are written either way
-        let paths = |key: &str| -> Vec<String> { strings(v, key).into_iter().map(|p| p.replace('/', "\\")).collect() };
+        // Windows accepts both separators. On Unix a backslash is part of a name.
+        let paths = |key: &str| -> Vec<String> {
+            let values = strings(v, key);
+            if cfg!(windows) {
+                values.into_iter().map(|p| p.replace('/', "\\")).collect()
+            } else {
+                values
+            }
+        };
         Filter {
             min_size: mb("min_size_mb"),
             max_size: mb("max_size_mb"),
@@ -235,7 +242,7 @@ mod tests {
         assert_eq!(f.older_than_days, None);
         assert!(f.extensions.is_empty());
         assert_eq!(f.limit, MAX_RESULTS);
-        assert_eq!(f.path_contains, ["downloads\\"]);
+        assert_eq!(f.path_contains, [format!("downloads{}", std::path::MAIN_SEPARATOR)]);
         assert_eq!(search(&t, &f, NOW).len(), 5);
     }
 
