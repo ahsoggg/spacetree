@@ -468,6 +468,25 @@ mod imp_stub {
     pub fn uninstall() -> Result<(), String> {
         Err(NA.into())
     }
+    #[cfg(target_os = "linux")]
+    pub fn recycle(path: &str) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
+        let file = Path::new(path);
+        let home = std::env::var_os("HOME").ok_or("Нет HOME")?;
+        let home = std::fs::canonicalize(home).map_err(|e| e.to_string())?;
+        let rel = file.strip_prefix(&home).map_err(|_| "Вне домашней папки")?;
+        let meta = file.symlink_metadata().map_err(|e| e.to_string())?;
+        if home.parent().is_none() || !meta.is_file() || meta.uid() == 0
+            || rel.components().any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."))
+            || file.canonicalize().map_err(|e| e.to_string())? != file
+        {
+            return Err("Защищённый путь, ссылка или каталог".into());
+        }
+        let status = std::process::Command::new("/usr/bin/gio")
+            .args(["trash", "--"]).arg(file).status().map_err(|e| e.to_string())?;
+        if status.success() { Ok(()) } else { Err(format!("gio trash: {status}")) }
+    }
+    #[cfg(not(target_os = "linux"))]
     pub fn recycle(_: &str) -> Result<(), String> {
         Err(NA.into())
     }

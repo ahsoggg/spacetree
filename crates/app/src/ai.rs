@@ -39,19 +39,19 @@ pub fn is_local_url(url: &str) -> bool {
     let Some(rest) = url.trim().strip_prefix("http://") else {
         return false;
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') {
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let (host, suffix) = if let Some(tail) = authority.strip_prefix("[::1]") {
+        ("[::1]", tail)
+    } else {
+        authority.split_at(authority.find(':').unwrap_or(authority.len()))
+    };
+    if !suffix.is_empty() && !suffix.strip_prefix(':').is_some_and(|port| {
+        port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|n| n > 0)
+    }) {
         return false;
     }
-    let host = if let Some(v6) = authority.strip_prefix('[') {
-        v6.split(']').next().unwrap_or("")
-    } else {
-        authority.split(':').next().unwrap_or("")
-    };
-    match host.to_ascii_lowercase().as_str() {
-        "localhost" | "::1" => true,
-        h => h.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback()),
-    }
+    host.eq_ignore_ascii_case("localhost") || host == "[::1]"
+        || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 #[derive(Clone)]
@@ -473,6 +473,10 @@ mod tests {
         for bad in [
             "https://127.0.0.1:11434",
             "http://example.com",
+            "http://[::1]suffix",
+            "http://localhost:65536",
+            "http://localhost/path",
+            "http://localhost:80#fragment",
             "http://192.168.1.5:11434",
             "http://127.0.0.1@evil.com",
             "http://localhost.evil.com",

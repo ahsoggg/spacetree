@@ -1,5 +1,6 @@
 //! Deleting files and folders from the app: confirmation dialog, background worker, tree update.
 
+#[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -130,19 +131,28 @@ fn remove_file_progress(p: &Path, done: &AtomicU64) -> Result<(), String> {
     r
 }
 
+#[cfg(windows)]
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+#[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 /// Junctions, directory symlinks, mount points and cloud placeholders: entries whose contents are not stored in
 /// this directory. They are removed as a single entry and never entered, or an elevated delete would wipe whatever
 /// the link points at (`%TEMP%\x -> C:\Windows\System32`).
 fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
-    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    #[cfg(windows)]
+    { meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 }
+    #[cfg(not(windows))]
+    { meta.file_type().is_symlink() }
 }
 
 /// Removes the link itself. A directory link needs RemoveDirectoryW (`remove_dir`), which never looks inside it.
 fn remove_link_progress(p: &Path, meta: &std::fs::Metadata, done: &AtomicU64) -> Result<(), String> {
-    if meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
+    #[cfg(windows)]
+    let directory = meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0;
+    #[cfg(not(windows))]
+    let directory = meta.is_dir();
+    if directory {
         let r = std::fs::remove_dir(p).map_err(|e| e.to_string());
         if r.is_ok() {
             done.fetch_add(FILE_COST, Relaxed);
@@ -244,16 +254,12 @@ impl App {
             size: ids.iter().map(|&i| tree.node(i).size).sum(),
             system: ids.iter().any(|&i| is_system(tree, i)),
             ids,
-            permanent,
+            permanent: cfg!(windows) && permanent,
             empty_bin: false,
             link: false,
             scan: self.scans,
         };
-        if !pending.permanent && !pending.system && !self.settings.confirm_delete {
-            self.start_delete(pending);
-        } else {
-            self.delete.pending = Some(pending);
-        }
+        self.delete.pending = Some(pending);
     }
 
     /// Offers to replace the ticked duplicates by hard links to the copies that are kept.
@@ -329,6 +335,16 @@ impl App {
         } else {
             Vec::new()
         };
+        if jobs.iter().map(|j| &j.1).chain(keep_paths.iter()).any(|name| {
+            name.contains(char::REPLACEMENT_CHARACTER) || name.chars().any(char::is_control)
+        }) {
+            self.toast("Операция отменена из-за неоднозначного имени", ToastKind::Error);
+            return;
+        }
+        if !cfg!(windows) && (p.permanent || p.link || p.empty_bin) {
+            self.toast("Доступен только перенос в корзину", ToastKind::Error);
+            return;
+        }
         // The bins shown in the dialog are on the scanned volume; only that drive's bin is emptied.
         let bin_drive = p.ids.first().and_then(|&b| bin_drive_of(&tree.path(b)));
         if p.empty_bin && bin_drive.is_none() {
@@ -384,7 +400,7 @@ impl App {
                             Ok(meta) => remove_entry_progress(p, &meta, &d2, &c2),
                             Err(e) => Err(e.to_string()),
                         }
-                    } else if !recycle_safe(&path) {
+                    } else if cfg!(windows) && !recycle_safe(&path) {
                         Err(
                             "имя оканчивается точкой или пробелом — Корзина такие не принимает, удалите безвозвратно"
                                 .into(),
@@ -549,30 +565,27 @@ impl App {
             ui.label(RichText::new(title).size(17.0).strong());
             ui.label(format!("Размер выбранных объектов: {}", human_size(p.size)));
             if !p.permanent && !p.empty_bin && !p.link {
-                ui.label("Файлы останутся в корзине. Место освободится после её очистки.");
+                ui.label("Корзина не освобождает место сразу. Снимки и общие блоки могут сохранить данные.");
             } else {
                 ui.label("Прирост свободного места может отличаться от размера файлов.");
             }
             ui.add_space(4.0);
             if !p.empty_bin {
-                egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
-                    for &id in p.ids.iter().take(50) {
-                        ui.label(
-                            RichText::new(format!("{}  ·  {}", tree.path(id), human_size(tree.node(id).size)))
-                                .weak()
-                                .small(),
-                        );
-                    }
-                    if p.ids.len() > 50 {
-                        ui.label(RichText::new(format!("…и ещё {}", p.ids.len() - 50)).weak().small());
-                    }
-                });
+                egui::ScrollArea::both().max_height(180.0).show_rows(
+                    ui, ui.text_style_height(&egui::TextStyle::Body), p.ids.len(), |ui, rows| {
+                        for &id in &p.ids[rows] {
+                            ui.add(egui::Label::new(format!("{:?}  ·  {}", tree.path(id), human_size(tree.node(id).size))).extend());
+                        }
+                    },
+                );
+                #[cfg(target_os = "linux")]
+                ui.label("Только обычные файлы внутри домашнего каталога, кроме скрытых путей. Проверьте список перед переносом.");
                 ui.add_space(4.0);
                 if p.link {
                     ui.label(
                         "Все имена файлов останутся на местах, программы подмены не заметят, но на диске                          будет храниться одна копия данных. Права и атрибуты копий станут как у сохраняемого файла;                          изменение одного из файлов изменит и остальные. Работает только в пределах одного NTFS-тома.",
                     );
-                } else {
+                } else if cfg!(windows) {
                     ui.checkbox(&mut p.permanent, "Удалить безвозвратно, минуя корзину");
                 }
             }
