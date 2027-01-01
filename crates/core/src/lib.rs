@@ -33,13 +33,30 @@ pub use progress::Progress;
 pub use scan::{Backend, ScanOutput, Selection, Timings, Used, drive_of_root, scan, select_backend};
 pub use tree::{Kind, NodeId, ROOT, Tree};
 
-/// `(total, free)` bytes of the volume that contains `path`; `None` when unknown (or not on Windows).
+/// `(total, free)` bytes of the volume that contains `path`; `None` when unknown.
 pub fn disk_space(path: &std::path::Path) -> Option<(u64, u64)> {
     #[cfg(windows)]
     {
         winapi::disk_space(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: path is NUL terminated and statvfs initializes info on success.
+        let info = unsafe {
+            if libc::statvfs(path.as_ptr(), info.as_mut_ptr()) != 0 {
+                return None;
+            }
+            info.assume_init()
+        };
+        let unit = info.f_frsize as u64;
+        let total = (info.f_blocks as u64).checked_mul(unit)?;
+        let free = (info.f_bfree as u64).checked_mul(unit)?;
+        (total > 0 && free <= total).then_some((total, free))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = path;
         None
@@ -77,4 +94,13 @@ mod tests {
         assert_eq!(s(r"\\?\C:\a"), r"\\?\C:\a");
         assert_eq!(s("relative"), "relative");
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn volume_space_requires_an_existing_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (total, free) = disk_space(tmp.path()).unwrap();
+    assert!(total > 0 && free <= total);
+    assert_eq!(disk_space(&tmp.path().join("missing")), None);
 }

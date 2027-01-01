@@ -3338,6 +3338,7 @@ name = "spacetree-core"
 version = "0.6.0"
 dependencies = [
  "blake3",
+ "libc",
  "rayon",
  "serde_json",
  "tempfile",
