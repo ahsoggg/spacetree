@@ -1,0 +1,31 @@
+pkgname=spacetree-git
+pkgver=0.6.0.r1
+pkgrel=1
+pkgdesc='SpaceTree disk usage analyzer and CLI (Linux preview)'
+arch=(x86_64)
+url=https://github.com/ahsoggg/spacetree
+license=('MIT OR Apache-2.0')
+depends=(gcc-libs glibc glib2 wayland libxkbcommon libx11 libxcb libglvnd xdg-utils xdg-desktop-portal)
+makedepends=(cargo)
+optdepends=('xdg-desktop-portal-kde: Plasma file picker' 'dolphin: file manager service menu')
+options=(!debug !lto)
+
+prepare() {
+    cp -r "$startdir"/../../{Cargo.toml,Cargo.lock,crates} "$srcdir/"
+}
+
+build() {
+    cargo build --locked --release --workspace --target-dir "$srcdir/target"
+}
+
+check() {
+    cargo test --locked --release --workspace --target-dir "$srcdir/target"
+}
+
+package() {
+    for bin in SpaceTree spacetree-cli; do
+        install -Dm755 "$srcdir/target/release/$bin" "$pkgdir/usr/bin/$bin"
+    done
+    install -Dm644 "$startdir/SpaceTree.desktop" "$pkgdir/usr/share/applications/SpaceTree.desktop"
+    install -Dm644 "$startdir/spacetree-dolphin.desktop" "$pkgdir/usr/share/kio/servicemenus/spacetree.desktop"
+}

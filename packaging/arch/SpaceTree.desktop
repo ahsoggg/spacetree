@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SpaceTree
+Comment=Inspect disk usage and compare folder sizes
+Comment[ru]=Анализ занятого места и сравнение размеров папок
+Exec=SpaceTree %f
+Icon=drive-harddisk
+Terminal=false
+Categories=System;Filesystem;
+StartupNotify=true

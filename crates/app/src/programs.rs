@@ -44,6 +44,7 @@ fn path_names(raw: &str, out: &mut Vec<String>) {
         .rsplit_once(',')
         .filter(|(_, idx)| idx.trim().parse::<i32>().is_ok())
         .map_or(p, |(a, _)| a);
+    let p = p.replace('\\', "/");
     let path = Path::new(p.trim_matches('"'));
     let is_file = path.extension().is_some();
     if is_file && let Some(stem) = path.file_stem() {
